@@ -2,6 +2,8 @@
 
 > 供 Claude Code 自动读取。使用说明见 README.md。
 
+> **所有调整只在本目录进行。** 同级的 `Model projects` 已于 2026-11-28 封存（只读、数据不再更新），不要去改它；需要查旧研究/文档时只读参考。
+
 ## 来历
 
 2026-11-04 从 `Model projects`（同级目录）提取而来，只保留核心功能：
@@ -38,3 +40,5 @@
 | 入口与步骤 | `launcher_config.json`、`menu.py` |
 | Sigma 分位 | `sigma_levels.py` |
 | 导出文件前缀映射 | `update_parent_data_from_latest_v2.py::EXPORTED_TO_LATEST`、`predict_nextday_similarity_path.py::_find_latest_exported_30m`、`remaining_trend_intraday/scripts/merge_spx_*` |
+| 事件日历（FOMC/OPEX/VIX 到期） | `spx_vdtr_v2/build_FOMC_OPEX_VIX_event_calendar.py --extend <csv...>`：只在末尾追加。当前覆盖到 **2027-12-31**；2027 年末前要补 2028 年 FOMC 日期再扩展，否则新日期的事件标记会被静默填 0 |
+| 提前收盘日（感恩节次日 / 7-3 / 12-24） | 30m：`predict_nextday_similarity_path.py::_is_early_close_day`；5m 趋势：`remaining_trend_intraday/scripts/market_time_utils.py::is_early_close_day`。TV 导出会在收盘后带几根平价 K 线，导入前按日历裁掉 |
