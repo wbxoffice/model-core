@@ -28,7 +28,7 @@ BACKFILL_FILE = RESULT_DIR / "trend_mode_backfill_predictions.csv"
 COMPLETE_FILE = RESULT_DIR / "trend_mode_predictions_complete.csv"
 REPLAY_FILE = RESULT_DIR / "trend_mode_corrected_replay_predictions.csv"
 SUMMARY_FILE = EVAL_DIR / "trend_mode_backfill_summary.csv"
-REPORT_FILE = EVAL_DIR / "trend_mode_backfill_report_2026-08-27.md"
+REPORT_FILE = EVAL_DIR / f"trend_mode_backfill_report_{datetime.now():%Y-%m-%d}.md"
 LABELS = [daily.LABEL_REMAIN, daily.LABEL_CLOSE150]
 
 

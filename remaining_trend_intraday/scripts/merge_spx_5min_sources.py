@@ -8,6 +8,8 @@ import re
 import pandas as pd
 from pandas.errors import EmptyDataError
 
+from market_time_utils import drop_post_close_bars
+
 THIS_DIR = Path(__file__).resolve().parent
 TREND_ROOT = THIS_DIR.parent
 PROJECT_ROOT = TREND_ROOT.parent
@@ -194,7 +196,7 @@ def _load_one(path: Path, source_name: str) -> pd.DataFrame:
         }
     )
     out = out.dropna(subset=["datetime", "open", "high", "low", "close"]).copy()
-    return out
+    return drop_post_close_bars(out)
 
 
 def _empty_source_summary(source_name: str, path: Path, note: str) -> dict:

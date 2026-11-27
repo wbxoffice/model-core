@@ -9,7 +9,7 @@ import sys
 import pandas as pd
 from pandas.errors import EmptyDataError
 
-from market_time_utils import current_nyse_trade_date
+from market_time_utils import current_nyse_trade_date, drop_post_close_bars
 
 THIS_DIR = Path(__file__).resolve().parent
 TREND_ROOT = THIS_DIR.parent
@@ -190,7 +190,7 @@ def _load_one(path: Path, source_name: str) -> pd.DataFrame:
         }
     )
     out = out.dropna(subset=["datetime", "open", "high", "low", "close"]).copy()
-    return out
+    return drop_post_close_bars(out)
 
 
 def _empty_source_summary(source_name: str, path: Path, note: str) -> dict:
@@ -278,7 +278,7 @@ def _write_prediction_input(
     return combined
 
 
-def main() -> None:
+def main(allow_gap: bool = False) -> None:
     today_ts = current_nyse_trade_date()
 
     out_dir = TREND_ROOT / "data"
@@ -397,7 +397,25 @@ def main() -> None:
 
     overlap_exists = bool(set(incoming["datetime"]).intersection(old_tail_times))
     next_bar_exists = (old_max_dt + CONTIGUITY_STEP) in set(incoming_new["datetime"])
-    if not overlap_exists and not next_bar_exists:
+    if not overlap_exists and not next_bar_exists and allow_gap:
+        # Explicitly accepted gap (e.g. the module was not run for a while and the
+        # export no longer reaches back). Only append whole sessions: drop new
+        # days whose first bar is not the 06:30 open (export window cut mid-day).
+        new_days = incoming_new["datetime"].dt.normalize()
+        first_bar = incoming_new.groupby(new_days)["datetime"].transform("min")
+        partial = sorted({d.date().isoformat() for d in new_days[first_bar.dt.strftime("%H:%M") != "06:30"]})
+        incoming_new = incoming_new[first_bar.dt.strftime("%H:%M") == "06:30"].copy()
+        if incoming_new.empty:
+            _write_prediction_input(old, current_frames, out_prediction, priority)
+            print(f"[WARN] --allow-gap: no whole new session to append (partial days skipped: {partial}).")
+            return
+        incoming = pd.concat([incoming[incoming["datetime"] <= old_max_dt], incoming_new], ignore_index=True)
+        print(
+            f"[WARN] --allow-gap: appending across a gap. old_max={old_max_dt:%Y-%m-%d %H:%M} "
+            f"first_new={incoming_new['datetime'].min():%Y-%m-%d %H:%M}; partial days skipped: {partial or 'none'}. "
+            "Days in between stay missing in the merged history."
+        )
+    elif not overlap_exists and not next_bar_exists:
         print("[ERROR] Discontinuity detected. Incremental merge aborted.")
         print(f"[ERROR] old_max={old_max_dt.strftime('%Y-%m-%d %H:%M:%S')}")
         print(f"[ERROR] incoming_min_new={incoming_new['datetime'].min().strftime('%Y-%m-%d %H:%M:%S')}")
@@ -472,4 +490,12 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument(
+        "--allow-gap",
+        action="store_true",
+        help="Append whole new sessions even when they do not connect to the merged tail (leaves a gap).",
+    )
+    main(allow_gap=ap.parse_args().allow_gap)

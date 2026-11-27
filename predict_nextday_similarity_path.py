@@ -227,6 +227,20 @@ def _is_complete_30m_session(day_df: pd.DataFrame) -> bool:
     return dts.iloc[-1].strftime("%H:%M") in _VALID_LAST_BAR_TIMES
 
 
+def _drop_post_close_bars(root: Path, df: pd.DataFrame) -> Tuple[pd.DataFrame, int]:
+    """Drop bars that start after the session's closing bar (13:00 PT, or 10:00 PT
+    on scheduled early-close days). TradingView exports sometimes carry a flat
+    after-close bar (e.g. 10:30 PT on 2026-11-27, O=H=L=C), which would otherwise
+    make the whole day fail the completeness check."""
+    if df.empty:
+        return df, 0
+    tod = pd.to_datetime(df["dt"]).dt.strftime("%H:%M")
+    early = {d: _is_early_close_day(root, d) for d in df["date"].unique()}
+    close_tod = df["date"].map(lambda d: "10:00" if early[d] else "13:00")
+    keep = tod <= close_tod
+    return df[keep].copy(), int((~keep).sum())
+
+
 def _ingest_latest_exported_30m(root: Path) -> Dict[str, object]:
     """
     Merge latest exported 30m into data/SP_SPX, 30.csv with strict rules:
@@ -271,6 +285,9 @@ def _ingest_latest_exported_30m(root: Path) -> Dict[str, object]:
 
     max_date = master["date"].max()
     src_future = src[src["date"] > max_date].copy()
+    src_future, dropped = _drop_post_close_bars(root, src_future)
+    if dropped:
+        result["dropped_post_close_bars"] = dropped
     if src_future.empty:
         result["skipped_reason"] = "no_future_dates"
         # Keep source file for retry (e.g., when master file was locked and

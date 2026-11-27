@@ -43,7 +43,7 @@ from nyse_calendar_utils import (
     load_nyse_open_days,
     align_series_to_next_open_day,
 )
-from market_time_utils import current_nyse_timestamp, current_nyse_trade_date
+from market_time_utils import current_nyse_timestamp, current_nyse_trade_date, is_early_close_day
 
 
 MODEL_DIR = ARCHIVE_ROOT / "models"
@@ -112,7 +112,10 @@ def _validate_open90_completeness(path: Path, trade_date: pd.Timestamp) -> dict:
         and duplicate_count == 0
     )
     day_max = day.max() if has_trade_date_data else pd.NaT
-    normal_close_last_bar = trade_date + (
+    # Last regular bar of the session: 13:00 (30m) / 12:55 (5m) PT, or three hours
+    # earlier on scheduled early-close days (13:00 ET close).
+    early_shift = pd.Timedelta(hours=3) if is_early_close_day(trade_date) else pd.Timedelta(0)
+    normal_close_last_bar = trade_date - early_shift + (
         pd.Timedelta(hours=13) if freq_minutes == 30 else pd.Timedelta(hours=12, minutes=55)
     )
     inferred_run_mode = (
