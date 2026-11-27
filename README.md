@@ -34,7 +34,7 @@
 | 菜单 | `start.bat` / `start.command` | — |
 | 每日日跑（收盘后） | `run_prediction_all models.bat` / `run_prediction_all_models.command` | `prediction_log_all_models.xlsx`、`summary_all_projects.txt`、`strategy_all_projects.txt`、`log/nextday_similarity/`、`log/sigma_levels/` |
 | 开盘后趋势预测 | `remaining_trend_intraday/run_trend_modes_daily.*` | `remaining_trend_intraday/results/trend_mode_daily_*.csv` |
-| Sigma 分位 | `sigma_levels.*` | `log/sigma_levels/`：xlsx 分位表、png 阶梯图、history csv |
+| Sigma 分位 | `sigma_levels.*` | `log/sigma_levels/`：最新一次的 png 阶梯图（每个标的一张）、`sigma_levels_history.json` 历史留档 |
 | 训练：日线模型 | `train_all_projects.*` | `spx_vdtr_v2/model/`、`us500_vdtr_v2/model/` |
 | 训练：开盘后趋势 | `remaining_trend_intraday/retrain_trend_models.*` | `remaining_trend_intraday/models/` |
 | 回顾：日线模型 | `models evaluation.bat` / `models_evaluation.command` | 交互式窗口统计 |
@@ -68,6 +68,34 @@
 
 日期按美东时间判定，与电脑所在时区无关。如果最新一根日线还没收盘（SPX 早于 16:00，US500 早于 17:00），就跳过这根，输出当天盘中适用的分位，并在图和表上注明。
 可以用 `python sigma_levels.py --root . --date YYYY-MM-DD` 生成任意交易日的分位。
+
+输出只保留最新一次运行的阶梯图，旧图自动删除。每次的分位、ATR、触及率都按"适用日 + 标的"写入 `log/sigma_levels/sigma_levels_history.json`，需要时可以这样读取：
+
+```python
+from sigma_levels import load_history
+df = load_history(".")   # 一行 = 一个适用日 × 标的；分位列 L+0.236、L-1 …；触及率列 touch250_+0.236 …
+```
+
+## 日志与归档
+
+`log_organizer`（菜单项或 `log_organizer.bat`）整理各 `log/` 目录：每类文件（summary / strategy / run / 各类图）只保留最新一份，其余归档。
+
+- 旧的 txt：并入同目录 `archive/log_archive.jsonl`，每行一条，`source_file` 是原文件名，`content` 是全文。
+- 旧的图：并入 `archive/charts.zip`。
+- 结构化记录（`prediction_log*.csv`、`nextday_similarity_results.json`、`sigma_levels_history.json` 等）不动。
+
+原 `Model projects` 的历史运行产物已按这个格式并入：
+- 各 `log/archive/`：日跑日志、各模型每日 summary/strategy、次日路径每日摘要和图。
+- `log/nextday_similarity_backtest/`：`backtest_runs.json`（各次回测结果合一）和 `plots.zip`。
+- 回测与评估报告：各模型 `backtest/`、`STRATEGY PnL backtest/`（已完成的分析压缩为 `archive/strategy PnL analysis done.zip`）、`model evaluation/`、`remaining_trend_intraday/evaluation/`。
+
+读取归档：
+
+```python
+import json
+recs = [json.loads(l) for l in open("aio_v1/log/archive/log_archive.jsonl", encoding="utf-8")]
+text = next(r["content"] for r in recs if r["source_file"] == "2026-06-10_summary.txt")
+```
 
 ## 目录
 

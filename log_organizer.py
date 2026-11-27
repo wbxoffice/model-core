@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import shutil
+import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -44,6 +44,24 @@ def artifact_sort_key(path: Path, mtime: float) -> tuple[str, float]:
     if match:
         return (match.group(1) + (match.group(2) or "000000"), mtime)
     return ("", mtime)
+
+
+def artifact_family(path: Path) -> str:
+    """Name with its date/timestamp removed, e.g. 2026-11-04_summary -> {date}_summary."""
+    return re.sub(r"\d{4}-?\d{2}-?\d{2}(?:[_-]\d{6})?", "{date}", path.stem) + path.suffix
+
+
+def newest_per_family(candidates: list[tuple[Path, float]], keep_latest: int) -> tuple[list[Path], list[Path]]:
+    groups: dict[str, list[tuple[Path, float]]] = {}
+    for p, mtime in candidates:
+        groups.setdefault(artifact_family(p), []).append((p, mtime))
+    keep: list[Path] = []
+    old: list[Path] = []
+    for group in groups.values():
+        files = [p for p, _ in sorted(group, key=lambda x: artifact_sort_key(x[0], x[1]), reverse=True)]
+        keep.extend(files[:keep_latest])
+        old.extend(files[keep_latest:])
+    return keep, old
 
 
 def list_log_dirs(root: Path) -> list[Path]:
@@ -92,11 +110,9 @@ def archive_old_txt(log_dir: Path, keep_latest: int, execute: bool) -> LogStats:
         except Exception:
             # OneDrive/offline placeholder timeout: skip unreadable file
             continue
-    txt_files = [p for p, mtime in sorted(candidates, key=lambda x: artifact_sort_key(x[0], x[1]), reverse=True)]
-    st.txt_total = len(txt_files)
-
-    keep = txt_files[:keep_latest]
-    old = txt_files[keep_latest:]
+    # Keep latest N per artifact family (summary / strategy / run ... each keep their own N).
+    keep, old = newest_per_family(candidates, keep_latest)
+    st.txt_total = len(candidates)
     st.keep_count = len(keep)
     st.archive_count = len(old)
 
@@ -139,41 +155,42 @@ def archive_old_png(log_dir: Path, keep_latest: int, execute: bool, st: LogStats
         except Exception:
             continue
 
-    groups: dict[str, list[tuple[Path, float]]] = {}
-    for p, mtime in candidates:
-        # Keep latest independently per artifact family, so weighted_path and
-        # scenarios_path do not evict each other.
-        family = re.sub(r"\d{4}-\d{2}-\d{2}(?:[_-]\d{6})?", "{date}", p.stem)
-        groups.setdefault(family, []).append((p, mtime))
-
-    old: list[Path] = []
-    keep_count = 0
-    for group in groups.values():
-        files = [p for p, mtime in sorted(group, key=lambda x: artifact_sort_key(x[0], x[1]), reverse=True)]
-        keep_count += min(len(files), keep_latest)
-        old.extend(files[keep_latest:])
+    keep, old = newest_per_family(candidates, keep_latest)
+    keep_count = len(keep)
     st.png_total = len(candidates)
     st.png_keep_count = keep_count
     st.png_archive_count = len(old)
 
-    archive_dir = log_dir / "archive" / "files"
-    if execute and old:
-        archive_dir.mkdir(parents=True, exist_ok=True)
-
-    for p in old:
+    # Old charts are appended into one archive/charts.zip (stored, PNG is already
+    # compressed) instead of hundreds of loose files; legacy archive/files/*.png
+    # from older layouts are folded in too.
+    legacy_dir = log_dir / "archive" / "files"
+    legacy = sorted(legacy_dir.glob("*.png")) if legacy_dir.is_dir() else []
+    zip_path = log_dir / "archive" / "charts.zip"
+    for p in old + legacy:
         try:
-            size = p.stat().st_size
-            dst = archive_dir / p.name
-            if execute:
-                # A regenerated chart for the same dated artifact supersedes
-                # the archived copy instead of creating duplicate filenames.
-                if dst.exists():
-                    dst.unlink()
-                shutil.move(str(p), str(dst))
-                st.png_moved_count += 1
-            st.png_bytes_archived += size
+            st.png_bytes_archived += p.stat().st_size
         except Exception:
             continue
+    if not execute or not (old or legacy):
+        return
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    existing: set[str] = set()
+    if zip_path.exists():
+        with zipfile.ZipFile(zip_path) as z:
+            existing = set(z.namelist())
+    with zipfile.ZipFile(zip_path, "a", compression=zipfile.ZIP_STORED) as z:
+        for p in old + legacy:
+            try:
+                if p.name not in existing:
+                    z.write(p, arcname=p.name)
+                    existing.add(p.name)
+                p.unlink()
+                st.png_moved_count += 1
+            except Exception:
+                continue
+    if legacy and not any(legacy_dir.iterdir()):
+        legacy_dir.rmdir()
 
 
 def prune_small_files(root: Path, execute: bool) -> tuple[int, int]:
@@ -214,9 +231,9 @@ def prune_small_files(root: Path, execute: bool) -> tuple[int, int]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Organize logs: keep latest N txt, archive older to JSONL.")
+    ap = argparse.ArgumentParser(description="Organize logs: keep latest N txt/png; older txt -> archive/log_archive.jsonl, older png -> archive/charts.zip.")
     ap.add_argument("--root", type=str, default=".", help="Project root path.")
-    ap.add_argument("--keep_latest", type=int, default=DEFAULT_KEEP_LATEST, help="Keep latest N *.txt per log dir.")
+    ap.add_argument("--keep_latest", type=int, default=DEFAULT_KEEP_LATEST, help="Keep latest N *.txt / *.png per artifact family in each log dir.")
     ap.add_argument("--execute", action="store_true", help="Apply changes; default is dry-run.")
     ap.add_argument(
         "--prune_small_files",

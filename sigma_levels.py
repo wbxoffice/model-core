@@ -14,10 +14,13 @@ SPX 早于 16:00 / US500（CFD，日线在 17:00 收）早于 17:00。此时这�
 会被跳过：基准日退回上一根已收盘日线，输出的就是【今天】盘中适用的分位。
 
 输出（log/sigma_levels/）：
-    sigma_levels_<适用日>.xlsx            每个标的一个 sheet（字段/数值 表格 + 距中枢 + 历史触及率）
-    sigma_ladder_<标的>_<适用日>.png       价格阶梯图
-    sigma_levels_history.csv              每日分位留档（按 适用日+标的 覆盖），供回测
+    sigma_ladder_<标的>_<适用日>.png       价格阶梯图；只保留最近一次运行的图（每个标的一张），旧图自动删除
+    sigma_levels_history.json             每日分位留档（按 适用日+标的 覆盖）：中枢、ATR、全部分位、触及率
 并把摘要追加到 strategy_all_projects.txt。
+
+读取历史：
+    from sigma_levels import load_history
+    df = load_history(".")            # 每行 = 一个 适用日×标的；分位列 L+0.236 / L-1 …，触及率列 touch250_+0.236 …
 
 用法：
     python sigma_levels.py --root .
@@ -28,6 +31,7 @@ SPX 早于 16:00 / US500（CFD，日线在 17:00 收）早于 17:00。此时这�
 from __future__ import annotations
 
 import argparse
+import json
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -179,26 +183,6 @@ def _fmt_date(ts: pd.Timestamp) -> str:
     return pd.Timestamp(ts).strftime("%Y-%m-%d")
 
 
-def build_table(sym: str, lv: dict, tr250: dict, trall: dict, note: str) -> pd.DataFrame:
-    rows = [
-        {"字段": "时间", "数值": pd.Timestamp(lv["target_date"]).strftime("%Y/%m/%d")},
-        {"字段": "标的", "数值": sym},
-        {"字段": "基于收盘日", "数值": _fmt_date(lv["base_date"])},
-        {"字段": "ATR(14)", "数值": round(lv["atr"], 2)},
-    ]
-    if note:
-        rows.append({"字段": "说明", "数值": note})
-    for k, name in TABLE_LEVELS:
-        rows.append({
-            "字段": name,
-            "数值": round(lv["levels"][k], 2),
-            "距中枢(点)": round(k * lv["atr"], 2),
-            f"触及率(近{tr250['n']}日)": round(tr250["rates"][k], 3),
-            "触及率(全部)": round(trall["rates"][k], 3),
-        })
-    return pd.DataFrame(rows)
-
-
 def _setup_fonts():
     plt.rcParams["font.sans-serif"] = [
         "Microsoft YaHei", "PingFang SC", "Heiti SC", "Hiragino Sans GB", "SimHei",
@@ -254,14 +238,57 @@ def draw_ladder(sym: str, lv: dict, tr250: dict, note: str, out_png: Path) -> No
     plt.close(fig)
 
 
-def upsert_history(path: Path, rows: list[dict]) -> None:
-    new = pd.DataFrame(rows)
-    if path.exists():
-        old = pd.read_csv(path)
-        key = set(zip(new["target_date"], new["symbol"]))
-        old = old[[(d, s) not in key for d, s in zip(old["target_date"], old["symbol"])]]
-        new = pd.concat([old, new], ignore_index=True)
-    new.sort_values(["target_date", "symbol"]).to_csv(path, index=False, encoding="utf-8-sig")
+HISTORY_NAME = "sigma_levels_history.json"
+
+
+def _k(k: float) -> str:
+    return f"{k:+g}"
+
+
+def history_record(r: dict, now_ny: datetime) -> dict:
+    lv = r["lv"]
+    return {
+        "target_date": _fmt_date(lv["target_date"]),
+        "symbol": r["symbol"],
+        "base_date": _fmt_date(lv["base_date"]),
+        "skipped_unclosed_bar": bool(r["note"]),
+        "note": r["note"] or None,
+        "center": round(lv["center"], 4),
+        "atr14": round(lv["atr"], 4),
+        "levels": {_k(k): round(v, 4) for k, v in lv["levels"].items()},
+        "touch_rate_250": {_k(k): round(v, 4) for k, v in r["tr250"]["rates"].items()},
+        "touch_rate_all": {_k(k): round(v, 4) for k, v in r["trall"]["rates"].items()},
+        "touch_n_250": r["tr250"]["n"],
+        "touch_n_all": r["trall"]["n"],
+        "tv_check": r["check"],
+        "generated_at_ny": now_ny.isoformat(timespec="seconds"),
+    }
+
+
+def upsert_history(path: Path, records: list[dict]) -> None:
+    old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+    key = {(r["target_date"], r["symbol"]) for r in records}
+    merged = [r for r in old if (r["target_date"], r["symbol"]) not in key] + records
+    merged.sort(key=lambda r: (r["target_date"], r["symbol"]))
+    path.write_text(json.dumps(merged, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def load_history(root: str | Path = ".") -> pd.DataFrame:
+    """读取 log/sigma_levels/sigma_levels_history.json，展平成 DataFrame（分位列 L+k，触及率列 touch250_+k / touchall_+k）。"""
+    path = Path(root) / "log" / "sigma_levels" / HISTORY_NAME
+    if not path.exists():
+        return pd.DataFrame()
+    rows = []
+    for r in json.loads(path.read_text(encoding="utf-8")):
+        flat = {k: v for k, v in r.items() if not isinstance(v, dict)}
+        flat.update({f"L{k}": v for k, v in r.get("levels", {}).items()})
+        flat.update({f"touch250_{k}": v for k, v in r.get("touch_rate_250", {}).items()})
+        flat.update({f"touchall_{k}": v for k, v in r.get("touch_rate_all", {}).items()})
+        rows.append(flat)
+    df = pd.DataFrame(rows)
+    for c in ("target_date", "base_date"):
+        df[c] = pd.to_datetime(df[c])
+    return df
 
 
 def summary_text(results: list[dict]) -> str:
@@ -325,26 +352,19 @@ def main() -> int:
     targets = sorted({_fmt_date(r["lv"]["target_date"]) for r in results})
     if len(targets) > 1:
         print(f"[WARN] 各标的适用日不同 {targets}：数据更新进度不一致（检查 exported data 是否导出齐）")
-    tag = targets[-1]
-    xlsx = out_dir / f"sigma_levels_{tag}.xlsx"
-    with pd.ExcelWriter(xlsx, engine="openpyxl") as w:
-        for r in results:
-            build_table(r["symbol"], r["lv"], r["tr250"], r["trall"], r["note"]).to_excel(
-                w, sheet_name=r["symbol"], index=False)
-    print(f"[OK] saved: {xlsx}")
+    keep = set()
     for r in results:
         png = out_dir / f"sigma_ladder_{r['symbol']}_{_fmt_date(r['lv']['target_date'])}.png"
         draw_ladder(r["symbol"], r["lv"], r["tr250"], r["note"], png)
+        keep.add(png.name)
         print(f"[OK] saved: {png}")
+    for old in out_dir.glob("sigma_ladder_*.png"):
+        if old.name not in keep:
+            old.unlink()
 
-    upsert_history(out_dir / "sigma_levels_history.csv", [
-        {"target_date": _fmt_date(r["lv"]["target_date"]), "symbol": r["symbol"],
-         "base_date": _fmt_date(r["lv"]["base_date"]), "skipped_unclosed_bar": bool(r["note"]),
-         "center": round(r["lv"]["center"], 4), "atr14": round(r["lv"]["atr"], 4),
-         **{f"L{k:+g}": round(v, 4) for k, v in r["lv"]["levels"].items()},
-         "generated_at_ny": now_ny.isoformat(timespec="seconds")}
-        for r in results
-    ])
+    hist_path = out_dir / HISTORY_NAME
+    upsert_history(hist_path, [history_record(r, now_ny) for r in results])
+    print(f"[OK] history: {hist_path}")
 
     text = summary_text(results)
     print(text)

@@ -43,6 +43,8 @@ features/
 **/features/
 model evaluation/
 **/model evaluation/
+evaluation/
+**/evaluation/
 stat/
 **/stat/
 **/strategy PnL analysis done/
