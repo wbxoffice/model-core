@@ -11,6 +11,7 @@
 2. **准备数据**，二选一：
    - **先试用**：运行 `python tools/install_sample_data.py`，安装示例数据。示例数据是用真实行情统计特征生成的合成数据，不是真实报价，见 `examples/sample_data/README.md`。
    - **正式使用**：每天把 TradingView 导出的文件放进 `exported data/`，包括 SPX 1D / 30min / 5min、US500 1D、VIX 1D 和 DIX。命名规则见 `exported data/README.md`。
+     5min 建议每次导出 1000 根以上（约 12 个交易日），这样偶尔漏跑几天也能接上。
 3. **运行**：双击 `start.bat`（Mac 用 `start.command`），按编号选择功能。
    - 可以多选，例如输入 `1 2` 表示先跑日跑、再跑开盘后趋势，会按顺序执行。
    - 跑完自动回到菜单，输入 0 退出。
@@ -33,7 +34,7 @@
 |---|---|---|
 | 菜单 | `start.bat` / `start.command` | — |
 | 每日日跑（收盘后） | `run_prediction_all models.bat` / `run_prediction_all_models.command` | `prediction_log_all_models.xlsx`、`summary_all_projects.txt`、`strategy_all_projects.txt`、`log/nextday_similarity/`、`log/sigma_levels/` |
-| 开盘后趋势预测 | `remaining_trend_intraday/run_trend_modes_daily.*` | `remaining_trend_intraday/results/trend_mode_daily_*.csv` |
+| 开盘后趋势预测 | `remaining_trend_intraday/run_trend_modes_daily.*`（只读：用日跑合并好的 5min 历史 + 最新导出的当日 K 线，不改历史） | `remaining_trend_intraday/results/trend_mode_daily_*.csv` |
 | Sigma 分位 | `sigma_levels.*` | `log/sigma_levels/`：最新一次的 png 阶梯图（每个标的一张）、`sigma_levels_history.json` 历史留档 |
 | 训练：日线模型 | `train_all_projects.*` | `spx_vdtr_v2/model/`、`us500_vdtr_v2/model/` |
 | 训练：开盘后趋势 | `remaining_trend_intraday/retrain_trend_models.*` | `remaining_trend_intraday/models/` |
@@ -55,6 +56,10 @@
    - 汇总结果。
 2. `predict_nextday_similarity_path.py`：生成次日相似路径。
 3. `sigma_levels.py`：计算下一交易日的 Sigma 分位，并把摘要追加到 `strategy_all_projects.txt`。
+4. `remaining_trend_intraday/scripts/merge_spx_5min_sources_incremental.py --fill-gaps --allow-gap`：把 5min 导出并入开盘后趋势用的历史 `SPX_5min_merged.csv`。
+   - 当天收盘后（美东 16:05，提前收盘日 13:05）运行会把当天也并入。
+   - 导出里如果有历史中缺的整天，会自动补上；结尾会列出历史里仍缺失或不完整的交易日。补的办法：导出更长的 5min 历史放进 `exported data/`，再跑一次日跑。
+   - 这一步放在最后，失败也不影响前面的产出。
 
 ## Sigma 分位
 

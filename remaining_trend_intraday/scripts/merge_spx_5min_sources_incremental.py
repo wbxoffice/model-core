@@ -9,7 +9,7 @@ import sys
 import pandas as pd
 from pandas.errors import EmptyDataError
 
-from market_time_utils import current_nyse_trade_date, drop_post_close_bars
+from market_time_utils import drop_post_close_bars, first_incomplete_session_date
 
 THIS_DIR = Path(__file__).resolve().parent
 TREND_ROOT = THIS_DIR.parent
@@ -277,9 +277,135 @@ def _write_prediction_input(
     print(f"Wrote: {out_path}")
     return combined
 
+SESSION_LAST_BARS = {"10:00", "10:05", "13:00", "13:05"}  # early / regular close, with or without the short close bar
+# 5min bars that TradingView itself does not have (re-exports never contain them).
+# A session missing only these bars still counts as whole, so the daily gap
+# report does not keep warning about them. Add entries only after confirming
+# the bar is absent in a fresh export.
+KNOWN_SOURCE_GAPS: dict[str, set[str]] = {
+    "2026-08-14": {"10:15"},  # 10:10 closes 7781.45, 10:20 opens 7781.45; absent in every export
+}
+MERGED_PATH = TREND_ROOT / "data" / "SPX_5min_merged.csv"
+PREDICTION_INPUT_PATH = TREND_ROOT / "data" / "SPX_5min_prediction_input.csv"
+
+
+def _is_whole_session(day: pd.DataFrame) -> bool:
+    bars = pd.to_datetime(day["datetime"]).drop_duplicates().sort_values()
+    if bars.empty or bars.iloc[0].strftime("%H:%M") != "06:30":
+        return False
+    if bars.iloc[-1].strftime("%H:%M") not in SESSION_LAST_BARS:
+        return False
+    expected = pd.date_range(bars.iloc[0], bars.iloc[-1], freq=CONTIGUITY_STEP)
+    missing = {t.strftime("%H:%M") for t in expected.difference(pd.DatetimeIndex(bars))}
+    return missing <= KNOWN_SOURCE_GAPS.get(bars.iloc[0].strftime("%Y-%m-%d"), set())
+
+
+def _latest_source() -> tuple[Path | None, str]:
+    latest_5, latest_5_source = _discover_latest_preferred_5_file(PROJECT_ROOT)
+    if latest_5 is None:
+        return None, ""
+    prefix = "exported" if latest_5_source == "exported" else "trend"
+    return latest_5, f"{prefix}_{latest_5.stem}"
+
+
+def fill_gaps() -> int:
+    """Insert whole sessions that are missing inside the merged history.
+
+    Only dates strictly between the merged first and last day are considered,
+    and only when the latest 5min export carries the complete session.
+    Existing bars are never modified. Returns the number of sessions added.
+    """
+    src, name = _latest_source()
+    if src is None:
+        print("[INFO] fill-gaps: no 5min source found.")
+        return 0
+    old = _load_existing_merged(MERGED_PATH)
+    old_by_day = dict(tuple(old.groupby(old["datetime"].dt.normalize())))
+    old_times = set(old["datetime"])
+    lo, hi = min(old_by_day), max(old_by_day)
+    d = _load_one(src, name)
+    d = d[(d["datetime"].dt.normalize() >= lo) & (d["datetime"].dt.normalize() < hi)]
+    add = []
+    for day, g in d.groupby(d["datetime"].dt.normalize()):
+        if day in old_by_day and _is_whole_session(old_by_day[day]):
+            continue
+        if not _is_whole_session(g):
+            print(f"[WARN] fill-gaps: {day.date()} in source is not a whole session; skipped.")
+            continue
+        if day in old_by_day:
+            # Partial day in history: add only the bars it lacks, keep existing ones.
+            g = g[~g["datetime"].isin(old_times)]
+            print(f"[INFO] fill-gaps: patching partial {day.date()} with {len(g)} missing bar(s).")
+        if not g.empty:
+            add.append(g)
+    if not add:
+        print("[INFO] fill-gaps: nothing to fill.")
+        return 0
+    filled = pd.concat([old, *add], ignore_index=True).sort_values("datetime").reset_index(drop=True)
+    filled["time"] = filled["datetime"].dt.strftime("%Y-%m-%dT%H:%M:%S")
+    filled[["time", "open", "high", "low", "close", "volume", "source"]].to_csv(
+        MERGED_PATH, index=False, encoding="utf-8-sig"
+    )
+    days = [g["datetime"].iloc[0].date().isoformat() for g in add]
+    print(f"[OK] fill-gaps: inserted {len(add)} session(s) from {src.name}: {days[0]} .. {days[-1]}")
+    return len(add)
+
+
+def report_missing_sessions() -> list[str]:
+    """Compare merged history with the NYSE calendar and print missing sessions."""
+    cal_path = PROJECT_ROOT / "data" / "nyse_open_days.csv"
+    if not cal_path.exists() or not MERGED_PATH.exists():
+        return []
+    cal = pd.read_csv(cal_path, encoding="utf-8-sig")
+    open_days = pd.to_datetime(cal.iloc[:, 0], errors="coerce").dropna().dt.normalize()
+    # Unscheduled closures (e.g. 2025-01-09) are listed as open in the calendar
+    # but have no SPX daily bar; only count days SPX actually traded.
+    spx_daily = PROJECT_ROOT / "data" / "SP_SPX, 1D.csv"
+    if spx_daily.exists():
+        traded = set(pd.to_datetime(pd.read_csv(spx_daily, usecols=["time"])["time"].astype(str).str[:10]))
+        open_days = open_days[open_days.isin(traded)]
+    merged = _load_existing_merged(MERGED_PATH)
+    by_day = dict(tuple(merged.groupby(merged["datetime"].dt.normalize())))
+    lo, hi = min(by_day), max(by_day)
+    missing = [d.date().isoformat() for d in open_days if lo <= d <= hi and d not in by_day]
+    partial = [d.date().isoformat() for d, g in by_day.items() if not _is_whole_session(g)]
+    if missing or partial:
+        if missing:
+            print(f"[WARN] 5min merged history is missing {len(missing)} trading day(s): {missing}")
+        if partial:
+            print(f"[WARN] 5min merged history has {len(partial)} partial day(s): {partial}")
+        print("[WARN] Export a longer SPX 5min history into 'exported data/' and re-run with --fill-gaps.")
+    else:
+        print(f"[OK] 5min merged history is continuous: {lo.date()} .. {hi.date()}")
+    return missing + partial
+
+
+def build_prediction_input_only() -> None:
+    """Read-only path for the intraday trend prediction.
+
+    Writes SPX_5min_prediction_input.csv = merged history + any newer bars from
+    the latest export (including the in-progress session). Does not modify the
+    merged history and does not delete export files; merging happens in the
+    daily run.
+    """
+    old = _load_existing_merged(MERGED_PATH)
+    old = old.sort_values("datetime").drop_duplicates(subset=["datetime"], keep="last").reset_index(drop=True)
+    src, name = _latest_source()
+    current = []
+    if src is not None:
+        d = _load_one(src, name)
+        newer = d[d["datetime"] > old["datetime"].max()]
+        if not newer.empty:
+            current.append(newer)
+    priority = _source_priority([(src, name)] if src is not None else [])
+    print(f"[INFO] prediction-input-only: merged max={old['datetime'].max():%Y-%m-%d %H:%M}, "
+          f"source={src.name if src is not None else 'none'}")
+    _write_prediction_input(old, current, PREDICTION_INPUT_PATH, priority)
+
 
 def main(allow_gap: bool = False) -> None:
-    today_ts = current_nyse_trade_date()
+    # Bars on/after this NY date are not merged yet (session still open).
+    today_ts = first_incomplete_session_date()
 
     out_dir = TREND_ROOT / "data"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -498,4 +624,21 @@ if __name__ == "__main__":
         action="store_true",
         help="Append whole new sessions even when they do not connect to the merged tail (leaves a gap).",
     )
-    main(allow_gap=ap.parse_args().allow_gap)
+    ap.add_argument(
+        "--fill-gaps",
+        action="store_true",
+        help="First insert whole sessions missing inside the merged history from the latest export.",
+    )
+    ap.add_argument(
+        "--prediction-input-only",
+        action="store_true",
+        help="Read-only: rebuild SPX_5min_prediction_input.csv without touching the merged history.",
+    )
+    args = ap.parse_args()
+    if args.prediction_input_only:
+        build_prediction_input_only()
+    else:
+        if args.fill_gaps:
+            fill_gaps()
+        main(allow_gap=args.allow_gap)
+        report_missing_sessions()

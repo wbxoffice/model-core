@@ -183,13 +183,17 @@ def _resolve_prediction_intraday_source(refresh_5m: bool = False) -> Path:
         )
 
     if refresh_5m:
-        cp = subprocess.run([sys.executable, str(MERGE_5M_SCRIPT)], cwd=str(ARCHIVE_ROOT), check=False)
+        # Read-only: merged history is maintained by the daily run; here we only
+        # rebuild the prediction input (history + newer export bars).
+        cp = subprocess.run(
+            [sys.executable, str(MERGE_5M_SCRIPT), "--prediction-input-only"], cwd=str(ARCHIVE_ROOT), check=False
+        )
         if cp.returncode != 0:
             raise RuntimeError(f"5min prediction input refresh failed: rc={cp.returncode}")
     if not PREPARED_5M_INPUT.exists():
         raise FileNotFoundError(
             f"Prepared 5min prediction input missing: {PREPARED_5M_INPUT}. "
-            "Run run_trend_modes_daily.bat so the merge step can create it."
+            "Run the daily run (5min merge step) or run_trend_modes_daily.bat to create it."
         )
     return PREPARED_5M_INPUT
 

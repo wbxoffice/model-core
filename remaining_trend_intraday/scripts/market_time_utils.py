@@ -48,6 +48,20 @@ def is_early_close_day(d) -> bool:
     return False
 
 
+def first_incomplete_session_date(now=None) -> pd.Timestamp:
+    """NY date of the first session that is not finished yet (naive, normalized).
+
+    Before the close (16:05 ET, or 13:05 ET on early-close days) that is today;
+    after it, tomorrow. Used as the cutoff for appending bars to merged history.
+    """
+    ts = current_nyse_timestamp(now)
+    today = ts.tz_localize(None).normalize()
+    close_hour = 13 if is_early_close_day(today) else 16
+    if ts.weekday() < 5 and (ts.hour, ts.minute) >= (close_hour, 5):
+        return today + pd.Timedelta(days=1)
+    return today
+
+
 def drop_post_close_bars(df: pd.DataFrame, dt_col: str = "datetime") -> pd.DataFrame:
     """Drop 5m bars after the session's short closing bar (naive PT timestamps).
 

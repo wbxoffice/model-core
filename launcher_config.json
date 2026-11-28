@@ -59,6 +59,16 @@
             "--root",
             "{ROOT}"
           ]
+        },
+        {
+          "id": "step4",
+          "title": "Merge SPX 5min history for the post-open trend model...",
+          "script": "remaining_trend_intraday/scripts/merge_spx_5min_sources_incremental.py",
+          "args": [
+            "--fill-gaps",
+            "--allow-gap"
+          ],
+          "error_message": "[WARN] 5min merge failed (all other daily outputs are done). Check the log; the trend model keeps the previous history."
         }
       ],
       "outputs": [
@@ -66,7 +76,8 @@
         "summary_all_projects.txt",
         "strategy_all_projects.txt",
         "log/nextday_similarity/nextday_similarity_results.json",
-        "log/sigma_levels/"
+        "log/sigma_levels/",
+        "remaining_trend_intraday/data/SPX_5min_merged.csv"
       ],
       "launchers": {
         "bat": "run_prediction_all models.bat",
@@ -96,20 +107,26 @@
         },
         {
           "id": "merge",
-          "title": "Incremental merge SPX 5min sources (5min only)",
+          "title": "Build 5min prediction input (read-only; history is merged in the daily run)",
           "script": "scripts/merge_spx_5min_sources_incremental.py",
           "skip_if": {
             "step": "detect",
             "exit": 2,
             "message": "[INFO] 30min source detected. Skip merge_spx_5min_sources."
           },
-          "error_message": "[ERROR] merge_spx_5min_sources_incremental failed."
+          "error_message": "[ERROR] building 5min prediction input failed.",
+          "args": [
+            "--prediction-input-only"
+          ]
         },
         {
           "id": "predict",
           "title": "Run daily trend mode prediction (open90 -> remaining/close150)",
           "script": "scripts/run_trend_modes_daily.py",
-          "error_message": "[ERROR] run_trend_modes_daily failed."
+          "error_message": "[ERROR] run_trend_modes_daily failed.",
+          "args": [
+            "--skip-merge-refresh"
+          ]
         }
       ],
       "ok_message": "[OK] trend mode prediction finished.",

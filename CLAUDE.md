@@ -8,7 +8,7 @@
 
 2026-11-04 从 `Model projects`（同级目录）提取而来，只保留核心功能：
 - 日跑：aio_v1 + spx_vdtr_v2 + us500_vdtr_v2 → 汇总 → 次日相似路径 → Sigma 分位
-- 开盘后趋势
+- 开盘后趋势（5min 历史由日跑第 4 步合并；趋势入口只读，`--prediction-input-only`）
 - 训练
 - 回顾和回测
 
